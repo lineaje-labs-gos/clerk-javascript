@@ -3423,6 +3423,8 @@ export class Clerk implements ClerkInterface {
           : windowNavigate(url, { allowedProtocols: ['https:'] }),
       applyClient: data => this.updateClient(Client.getOrCreateInstance().fromJSON(data)),
       getClient: () => this.client,
+      getSessionId: () => this.session?.id,
+      getCookieSuffix: () => this.#authService?.cookieSuffix,
       deadline: () => this.#classificationDeadline,
       callbackHref,
     });
@@ -3807,7 +3809,10 @@ export class Clerk implements ClerkInterface {
         if (clientResult.status === 'rejected') {
           const e = clientResult.reason;
 
-          if (isError(e, 'requires_captcha')) {
+          if (
+            isError(e, 'requires_captcha') ||
+            (this.#browserDeviceSigner && isError(e, 'device_binding_credential_invalid'))
+          ) {
             await initClient();
           } else {
             throw e;
