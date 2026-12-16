@@ -1,8 +1,19 @@
-import { isUnauthenticatedError } from '@clerk/shared/error';
 import type { ClientJSON, ClientResource } from '@clerk/shared/types';
 import { noop, timeLimit } from '@clerk/shared/utils';
 
-import { callbackName, TICKET_PARAM } from './browserDeviceCallback';
+import {
+  browserDevice401s,
+  captureDeviceBindingCallback,
+  DEVICE_BINDING_ENROLLMENT_STORAGE_PREFIX,
+  guardDeviceBindingReferrer,
+  type InternalFetchHooks,
+  isBrowserDeviceBindingRuntime,
+  isSignedOutError,
+  parseDeviceBindingCallback,
+  registerFetchRecovery,
+  takeDeviceBindingCallback,
+  TICKET_PARAM,
+} from './browserDeviceCallback';
 import type { BrowserDeviceEnrollmentController } from './browserDeviceEnrollment';
 import {
   type BrowserDeviceKeyRecord,
@@ -27,9 +38,15 @@ import {
   tryGlobal,
   withDeviceKeyLock,
 } from './browserDeviceKey';
-import { type FapiClient, type FapiFetchAttempt, type FapiRequestInit, registerFetchRecovery } from './fapiClient';
+import type { FapiClient, FapiFetchAttempt, FapiRequestInit } from './fapiClient';
 
 export {
+  browserDevice401s,
+  captureDeviceBindingCallback,
+  DEVICE_BINDING_ENROLLMENT_STORAGE_PREFIX,
+  guardDeviceBindingReferrer,
+  isBrowserDeviceBindingRuntime,
+  isSignedOutError,
   type BrowserDeviceKeyRecord,
   type BrowserDeviceProofInput,
   type BrowserDevicePublicJwk,
@@ -46,9 +63,7 @@ export {
 };
 
 export const DEVICE_BINDING_NONCE_STORAGE_PREFIX = '__clerk_device_binding_nonce:';
-export const DEVICE_BINDING_ENROLLMENT_STORAGE_PREFIX = '__clerk_device_binding_enrollment:';
 
-const STORE_LIMIT_MS = 1_000;
 const NEEDS_STORED_KEY_RE =
   /^\/client\/(?:sign_(?:in|up)s|device_binding\/(?:discover|keys)|sessions\/[^/]+\/(tokens))\b/;
 const KEY_REPLACED = {
@@ -56,15 +71,6 @@ const KEY_REPLACED = {
   message: 'Device key mismatch',
   long_message: 'Your sign-in changed in another tab. Try again.',
 };
-
-const refuseReplacedKey = () =>
-  ({
-    ok: false,
-    status: 401,
-    statusText: '',
-    headers: new Headers(),
-    json: () => Promise.resolve({ errors: [KEY_REPLACED] }),
-  }) as unknown as Response;
 
 export type BrowserDeviceProofAttachment =
   | { readonly kind: 'proof'; readonly proof: string }
@@ -96,65 +102,14 @@ export type BrowserDeviceBindingOptions = {
   getCookieSuffix?: () => string | undefined;
   deadline?: () => number;
   callbackHref?: string | null;
+  cleanupFailed?: boolean;
+  hooks?: InternalFetchHooks;
 };
 
-type MemoryNonceEntry = {
-  readonly nonce: string;
-  readonly prev: string | null | undefined;
-};
-
-const memoryNonceStore = new Map<string, MemoryNonceEntry>();
-
-export const browserDevice401s = new WeakSet<object>();
-
-export const isSignedOutError = (e: any): boolean => isUnauthenticatedError(e) && !browserDevice401s.has(e);
+const memoryNonceStore = new Map<string, { readonly nonce: string; readonly prev: string | null | undefined }>();
 
 export function __internal_resetBrowserDeviceBindingStorage(): void {
   memoryNonceStore.clear();
-}
-
-export function isBrowserDeviceBindingRuntime(): boolean {
-  return Boolean(tryGlobal(() => window && document && navigator?.product !== 'ReactNative'));
-}
-
-export function captureDeviceBindingCallback(strip = true): string | null {
-  const cleanHref = (href: string) => {
-    const u = new URL(href);
-    const clean = (raw: string) => {
-      const parts = raw
-        .slice(1)
-        .split('&')
-        .filter(p => !callbackName(p, raw[0] === '?'));
-      return parts.length ? raw[0] + parts.join('&') : '';
-    };
-    const s = u.search && clean(u.search);
-    const h = u.hash && clean(u.hash);
-    return s === u.search && h === u.hash ? null : u.pathname + s + h;
-  };
-  return tryGlobal(() => {
-    const href = window.location.href;
-    const rel = cleanHref(href);
-    if (rel === null) {
-      return undefined;
-    }
-    if (!strip) {
-      return href;
-    }
-    return (
-      tryGlobal(() => {
-        window.history.replaceState(window.history.state, '', rel);
-        return cleanHref(window.location.href) === null && href;
-      }) || ''
-    );
-  });
-}
-
-export function guardDeviceBindingReferrer(fapiClient: FapiClient, active: () => unknown): void {
-  fapiClient.onBeforeRequest(req => {
-    if (!req.referrerPolicy && active()) {
-      req.referrerPolicy = 'origin';
-    }
-  });
 }
 
 const setProofParam = (url: URL, proof?: string): void => {
@@ -163,9 +118,8 @@ const setProofParam = (url: URL, proof?: string): void => {
   p.set(proof ? DEVICE_BINDING_QUERY_PARAM : DEVICE_BINDING_NONE_QUERY_PARAM, proof ?? DEVICE_BINDING_NONE_VALUE);
 };
 
-export function applyBrowserDeviceProofAttachment(url: URL, attachment: BrowserDeviceProofAttachment): void {
+export const applyBrowserDeviceProofAttachment = (url: URL, attachment: BrowserDeviceProofAttachment): void =>
   setProofParam(url, attachment.kind === 'proof' ? attachment.proof : undefined);
-}
 
 const getStoredNonce = (k: string): string | null | undefined => {
   try {
@@ -191,7 +145,9 @@ export class BrowserDeviceBindingSigner {
   clockOffsetMs = 0;
   generation = 0;
   pending: Promise<void> | null = null;
-  onClientUpdate: (client: ClientResource | null | undefined) => void = () => {};
+  handoffNavigating = false;
+  prepareOAuthHandoff: (url: string) => Promise<string> = async url => url;
+  onClientUpdate: (client: ClientResource | null | undefined) => void = noop;
   readonly #frontendApi: string;
   readonly now: () => number;
 
@@ -239,7 +195,7 @@ export class BrowserDeviceBindingSigner {
         KEY_LIMIT_MS,
       ).catch(unavailable);
     }
-    const promise = loadOrCreateKey(this.#frontendApi, this.now)
+    const promise: Promise<BrowserDeviceSignerSettledState> = loadOrCreateKey(this.#frontendApi, this.now)
       .catch(unavailable)
       .then(settled => {
         if (this.state === loading) {
@@ -248,8 +204,7 @@ export class BrowserDeviceBindingSigner {
         return settled;
       });
     const loading = { status: 'loading', promise } as const;
-    this.state = loading;
-    return promise;
+    return (this.state = loading).promise;
   }
 
   async storedKey(held: BrowserDeviceKeyRecord, lock?: AbortController): Promise<BrowserDeviceKeyRecord | null> {
@@ -258,11 +213,20 @@ export class BrowserDeviceBindingSigner {
       (await insertKeyRecordIfAbsent(indexedDB, this.#frontendApi, held, signal)) ? held : await read(signal);
     try {
       const controller = lock ?? new AbortController();
-      const key = await timeLimit(read(controller.signal), STORE_LIMIT_MS, controller);
-      return key ?? (lock ? await restore(lock) : await withDeviceKeyLock(this.#frontendApi, restore));
+      return (
+        (await timeLimit(read(controller.signal), 1_000, controller)) ??
+        (lock ? await restore(lock) : await this.withLock(restore))
+      );
     } catch {
       return null;
     }
+  }
+
+  withLock<T>(
+    run: (controller: AbortController) => Promise<T>,
+    options?: { workTimeoutMs?: number },
+  ): Promise<T | null> {
+    return withDeviceKeyLock(this.#frontendApi, run, options);
   }
 
   async isReplaced(held: BrowserDeviceKeyRecord, lock?: AbortController): Promise<boolean | null> {
@@ -293,6 +257,7 @@ export function attachBrowserDeviceBinding(
   const isActive = () => isEnabled() && !signer.nativeObserved;
   let callbackHref: string | null = null;
   let cleanupFailed = false;
+  let isHandoff = false;
   let pendingCb = false;
   let ticketKeyCheck: Promise<BrowserDeviceKeyRecord | null> | null = null;
 
@@ -336,6 +301,8 @@ export function attachBrowserDeviceBinding(
       .then(c => (isActive() ? fn(c) : fallback))
       .catch(() => fallback);
 
+  signer.prepareOAuthHandoff = url => runController(c => c.prepareOAuthHandoff(url), url);
+
   registerFetchRecovery(
     fapiClient,
     async (attempt, request) => {
@@ -353,7 +320,13 @@ export function attachBrowserDeviceBinding(
             const client = getClient();
             if (client?.deviceBinding && client.signedInSessions.length) {
               dispatches.set(attempt, captureDispatch(key, 0));
-              return refuseReplacedKey();
+              return {
+                ok: false,
+                status: 401,
+                statusText: '',
+                headers: new Headers(),
+                json: () => Promise.resolve({ errors: [KEY_REPLACED] }),
+              } as unknown as Response;
             }
             settled = await signer.ensureKey();
           }
@@ -363,14 +336,10 @@ export function attachBrowserDeviceBinding(
         if (settled.status === 'ready') {
           const valid = getStoredNonce(nonceKey) || undefined;
           const fb = memoryNonceStore.get(nonceKey);
-          let nonce = valid;
-          if (fb) {
-            if (!valid || fb.prev === undefined || valid === fb.prev) {
-              nonce = fb.nonce;
-            } else {
-              memoryNonceStore.delete(nonceKey);
-            }
-          }
+          const nonce =
+            fb && (!valid || fb.prev === undefined || valid === fb.prev)
+              ? fb.nonce
+              : (fb && memoryNonceStore.delete(nonceKey), valid);
           try {
             proof = await signBrowserDeviceProof(settled.key, {
               method: attempt.method,
@@ -401,6 +370,7 @@ export function attachBrowserDeviceBinding(
         ? () => (outcome.dispatch ? isCurrent(outcome.dispatch) : isActive())
         : undefined;
     },
+    options.hooks,
   );
 
   fapiClient.onAfterResponse((request, response) => {
@@ -414,22 +384,21 @@ export function attachBrowserDeviceBinding(
   });
 
   if (navigate) {
-    const enabled = isEnabled();
-    const stripped = enabled ? captureDeviceBindingCallback(true) : null;
-    cleanupFailed = stripped === '';
-    callbackHref = !enabled || cleanupFailed ? null : (stripped ?? options.callbackHref ?? null);
-    if (cleanupFailed) {
-      guardDeviceBindingReferrer(fapiClient, () => isEnabled() && captureDeviceBindingCallback(false));
+    ({ callbackHref, cleanupFailed } =
+      options.cleanupFailed !== undefined
+        ? {
+            callbackHref: options.cleanupFailed ? null : (options.callbackHref ?? null),
+            cleanupFailed: options.cleanupFailed,
+          }
+        : takeDeviceBindingCallback(fapiClient, isEnabled, options.callbackHref));
+    const parsedCb = callbackHref ? parseDeviceBindingCallback(callbackHref) : null;
+    ticketKeyCheck = parsedCb?.h[TICKET_PARAM] !== undefined ? signer.loadExistingKey() : null;
+    isHandoff = Boolean(parsedCb?.handoff);
+    pendingCb = Boolean(callbackHref && !isHandoff);
+    if (callbackHref && isHandoff) {
+      const href = callbackHref;
+      signer.pending = runController(c => c.start(href), false).then(noop);
     }
-    ticketKeyCheck =
-      callbackHref &&
-      new URL(callbackHref).hash
-        .slice(1)
-        .split('&')
-        .some(p => callbackName(p, false) === TICKET_PARAM)
-        ? signer.loadExistingKey()
-        : null;
-    pendingCb = Boolean(callbackHref);
   }
 
   signer.onClientUpdate = client => {
@@ -439,6 +408,9 @@ export function attachBrowserDeviceBinding(
     }
     if (tryGlobal(() => document.cookie.includes('__clerk_key_relink'))) {
       void runController(c => c.clearRelink(), undefined);
+    }
+    if (isHandoff) {
+      return;
     }
     const binding = client.deviceBinding;
     if (!binding) {
