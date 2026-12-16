@@ -28,8 +28,15 @@ import { createFapiClient } from '../fapiClient';
 import { Client } from '../resources/Client';
 import { Environment } from '../resources/Environment';
 
+declare const jsdom: { reconfigure: (options: { url: string }) => void };
+
 const FRONTEND_API = 'clerk.example.com';
 const PUBLISHABLE_KEY = 'pk_live_Y2xlcmsuZXhhbXBsZS5jb20k';
+const APPROVE_ANSWER = {
+  object: 'device_binding_discovery',
+  action: 'approve',
+  approve_url: `https://${FRONTEND_API}/v1${DEVICE_BINDING_APPROVE_PATH}`,
+};
 
 function createFakeIndexedDB() {
   const databases = new Map<string, Map<string, Map<IDBValidKey, unknown>>>();
@@ -177,6 +184,7 @@ function createFakeStorage(options: { failGet?: boolean; failSet?: boolean } = {
 
 function setWindowUrl(href: string, state: unknown = { appKey: 'keep' }) {
   const parsed = new URL(href);
+  jsdom.reconfigure({ url: parsed.origin });
   const locationObj = {
     href: parsed.href,
     origin: parsed.origin,
@@ -737,7 +745,10 @@ describe('browserDeviceEnrollment (BR-JS-3)', () => {
         'POST',
         `https://app.example.com/__clerk/v1${DEVICE_BINDING_DISCOVER_PATH}`,
       );
-      return makeJsonResponse({ object: 'device_binding_discovery', action: 'approve' });
+      return makeJsonResponse({
+        ...APPROVE_ANSWER,
+        approve_url: `${proxyUrl}/v1${DEVICE_BINDING_APPROVE_PATH}`,
+      });
     });
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
@@ -808,8 +819,7 @@ describe('browserDeviceEnrollment (BR-JS-3)', () => {
 
     fetchMock.mockResolvedValueOnce(
       makeJsonResponse({
-        object: 'device_binding_discovery',
-        action: 'approve',
+        ...APPROVE_ANSWER,
         session_id: 'should_not_leak',
       }),
     );
@@ -1303,7 +1313,7 @@ describe('browserDeviceEnrollment (BR-JS-3)', () => {
       writable: true,
     });
     setWindowUrl('https://admin.example.com/home');
-    fetchMock.mockResolvedValueOnce(makeJsonResponse({ object: 'device_binding_discovery', action: 'approve' }));
+    fetchMock.mockResolvedValueOnce(makeJsonResponse(APPROVE_ANSWER));
     const cStorageFail = createBrowserDeviceEnrollmentController(fapiClient, signer, {
       frontendApi: FRONTEND_API,
       isEnabled: () => true,
@@ -1921,9 +1931,7 @@ describe('browserDeviceEnrollment (BR-JS-3)', () => {
 
       const loc = setWindowUrl(callbackUrl);
       const navigate = vi.fn();
-      const fetchMock = vi.fn(() =>
-        Promise.resolve(makeJsonResponse({ object: 'device_binding_discovery', action: 'approve' })),
-      );
+      const fetchMock = vi.fn(() => Promise.resolve(makeJsonResponse(APPROVE_ANSWER)));
       globalThis.fetch = fetchMock as unknown as typeof fetch;
 
       const fapiClient = createFapiClient({
@@ -1977,9 +1985,7 @@ describe('browserDeviceEnrollment (BR-JS-3)', () => {
       });
       setWindowUrl('https://admin.example.com/settings?x=a%20b', unfaithfulStates[i]);
       const navigate = vi.fn();
-      const fetchMock = vi.fn(() =>
-        Promise.resolve(makeJsonResponse({ object: 'device_binding_discovery', action: 'approve' })),
-      );
+      const fetchMock = vi.fn(() => Promise.resolve(makeJsonResponse(APPROVE_ANSWER)));
       globalThis.fetch = fetchMock as unknown as typeof fetch;
 
       const fapiClient = createFapiClient({
@@ -2020,9 +2026,7 @@ describe('browserDeviceEnrollment (BR-JS-3)', () => {
       writable: true,
     });
     const navigateQuota = vi.fn();
-    globalThis.fetch = vi.fn(() =>
-      Promise.resolve(makeJsonResponse({ object: 'device_binding_discovery', action: 'approve' })),
-    ) as unknown as typeof fetch;
+    globalThis.fetch = vi.fn(() => Promise.resolve(makeJsonResponse(APPROVE_ANSWER))) as unknown as typeof fetch;
     const fapiQuota = createFapiClient({
       frontendApi: FRONTEND_API,
       instanceType: 'production',
@@ -2098,7 +2102,7 @@ describe('browserDeviceEnrollment (BR-JS-3)', () => {
     );
     await flushMicrotasks();
     enabled = false;
-    resolveDiscover(makeJsonResponse({ object: 'device_binding_discovery', action: 'approve' }));
+    resolveDiscover(makeJsonResponse(APPROVE_ANSWER));
     await pendingUpdate;
     expect(navigate).not.toHaveBeenCalled();
     expect(fakeSessionStorage.length).toBe(0);
@@ -2682,7 +2686,7 @@ describe('browserDeviceEnrollment (BR-JS-3)', () => {
           resolveHangEnv(makeJsonResponse(makeEnv()));
           return Promise.resolve(makeJsonResponse(makeClientPayload('client_hung_idb', 'none')));
         }
-        return Promise.resolve(makeJsonResponse({ object: 'device_binding_discovery', action: 'approve' }));
+        return Promise.resolve(makeJsonResponse(APPROVE_ANSWER));
       }) as unknown as typeof fetch;
 
       const clerkHungIdb = new Clerk(PUBLISHABLE_KEY);
@@ -2751,7 +2755,7 @@ describe('browserDeviceEnrollment (BR-JS-3)', () => {
           onSecondClientFetch();
           return lateRefreshPromise;
         }
-        return Promise.resolve(makeJsonResponse({ object: 'device_binding_discovery', action: 'approve' }));
+        return Promise.resolve(makeJsonResponse(APPROVE_ANSWER));
       }) as unknown as typeof fetch;
 
       const clerkHungRefresh = new Clerk(PUBLISHABLE_KEY);
@@ -2867,12 +2871,7 @@ describe('browserDeviceEnrollment (BR-JS-3)', () => {
     const navFirstDiscover = vi.fn();
     globalThis.fetch = vi.fn(() => {
       fakeSessionStorage.setItem(storageKey, replacementRecord);
-      return Promise.resolve(
-        makeJsonResponse({
-          object: 'device_binding_discovery',
-          action: 'approve',
-        }),
-      );
+      return Promise.resolve(makeJsonResponse(APPROVE_ANSWER));
     }) as unknown as typeof fetch;
     const cFirstDiscover = createBrowserDeviceEnrollmentController(fapiClient, signer, {
       frontendApi: FRONTEND_API,
@@ -3148,7 +3147,7 @@ describe('browserDeviceEnrollment (BR-JS-3)', () => {
         onSecondClientFetch();
         return lateRefreshPromise;
       }
-      return Promise.resolve(makeJsonResponse({ object: 'device_binding_discovery', action: 'approve' }));
+      return Promise.resolve(makeJsonResponse(APPROVE_ANSWER));
     }) as unknown as typeof fetch;
 
     const clerkRace = new Clerk(PUBLISHABLE_KEY);
@@ -3200,7 +3199,7 @@ describe('browserDeviceEnrollment (BR-JS-3)', () => {
         onModeSecondFetch();
         return modeRefreshPromise;
       }
-      return Promise.resolve(makeJsonResponse({ object: 'device_binding_discovery', action: 'approve' }));
+      return Promise.resolve(makeJsonResponse(APPROVE_ANSWER));
     }) as unknown as typeof fetch;
 
     const clerkModeRace = new Clerk(PUBLISHABLE_KEY);
