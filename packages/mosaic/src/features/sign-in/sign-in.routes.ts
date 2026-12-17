@@ -87,7 +87,8 @@ export function nextFor(result: SignInResult, from: SignInRoute): SignInNext {
 }
 
 /**
- * The route the flow shows. A pending task the card hosts shows on its route, whatever was opened. Factor-one needs a
+ * The route the flow shows. A pending task the card hosts shows on its route, whatever was opened, and a task route
+ * with no task pending shows start. Factor-one needs a
  * sign-in past its identifier with a method the screen draws or with no first factors at all, and stays for any later
  * status, as `ui`'s does, except a new password, whose verified code FAPI will not take again. Factor-two, the
  * new-device check and the new password form each need the sign-in to be waiting on them, and a sign-in waiting on
@@ -107,6 +108,11 @@ export function correctRoute(
   }
   if (override.type !== 'none' || route === 'start') {
     return route;
+  }
+  // Signing out leaves the sign-in that finished in the client, so a task route outlives its task. Path routing gets a
+  // new URL from the sign-out, but virtual routing keeps the route in memory.
+  if (isSignInTaskRoute(route)) {
+    return 'start';
   }
   if (route === 'ssoCallback') {
     return screenRouteFor(result);
