@@ -72,7 +72,11 @@ export type SignInReturned =
   | { type: 'place' };
 
 export type SignInNext =
-  | { type: 'route'; route: Exclude<SignInRoute, 'start' | 'ssoCallback' | 'taskChooseOrganization'>; replace: boolean }
+  | {
+      type: 'route';
+      route: Exclude<SignInRoute, 'start' | 'ssoCallback' | 'taskChooseOrganization' | 'taskResetPassword'>;
+      replace: boolean;
+    }
   /** `afterReset` shows the reset success message before the session activates, as `ui`'s reset success screen does. */
   | { type: 'finish'; sessionId: string; afterReset: boolean }
   | { type: 'stay' };
@@ -100,6 +104,7 @@ export type SignInScreen =
   | 'resetPassword'
   | 'resetPasswordSuccess'
   | 'taskChooseOrganization'
+  | 'taskResetPassword'
   | 'loading';
 
 /** The screens that open over a factor's card. */
@@ -349,6 +354,7 @@ export interface SignInViewProps {
   factorTwoHelp: SignInFactorOneHelpViewProps;
   resetPassword: ReactNode;
   taskChooseOrganization: ReactNode;
+  taskResetPassword: ReactNode;
   applicationLogo?: ApplicationLogoProps;
   renderBranding: boolean;
 }
