@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { StrictMode } from 'react';
 import { describe, expect, it, onTestFinished } from 'vitest';
@@ -824,6 +824,21 @@ describe('SignUp', () => {
       expect(sawStart()).toBe(false);
       expect(sawSkeleton()).toBe(false);
       expect(navigate).not.toHaveBeenCalled();
+    });
+
+    it('keeps the task up, pending, while signing out, after the sign-out settles, until the page changes', async () => {
+      const { user, navigate } = await renderSignUp({ signUp: { sessionTasks: [{ key: 'choose-organization' }] } });
+
+      await submitStart(user);
+      await codeSent();
+      await enterCode(user);
+      await screen.findByRole('heading', { name: 'Create organization' });
+      await user.click(screen.getByRole('button', { name: 'Sign out' }));
+      await waitFor(() => expect(navigate).toHaveBeenCalled());
+      await act(() => Promise.resolve());
+
+      expect(screen.getByRole('heading', { name: 'Create organization' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Sign out' })).toHaveAttribute('aria-disabled', 'true');
     });
 
     it('leaves once an organization is chosen, without showing the create screen or another screen', async () => {
