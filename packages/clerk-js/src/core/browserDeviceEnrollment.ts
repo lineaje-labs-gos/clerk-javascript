@@ -61,6 +61,7 @@ export type BrowserDeviceDiscoveryParams = {
   requestingOrigin?: string;
   requireExistingKey?: boolean;
   isEnabled?: () => boolean;
+  signal?: AbortSignal;
 };
 
 export type BrowserDeviceEnrollmentPhase =
@@ -104,7 +105,7 @@ export type BrowserDeviceEnrollmentOptions = {
 
 export type BrowserDeviceEnrollmentController = {
   prepareOAuthHandoff: (url: string) => Promise<string>;
-  start: (initialHref?: string | null, allowNullClient?: boolean) => Promise<boolean>;
+  start: (initialHref?: string | null, allowNullClient?: boolean, signal?: AbortSignal) => Promise<boolean>;
   onClientUpdate: (client: ClientResource | null | undefined) => Promise<void>;
   recover: (
     dispatch: BrowserDeviceDispatch,
@@ -214,7 +215,7 @@ export async function discoverBrowserDeviceBinding(
   signer: BrowserDeviceBindingSigner,
   params: BrowserDeviceDiscoveryParams = {},
 ): Promise<BrowserDeviceDiscoveryResponse> {
-  const active = () => (!params.isEnabled || params.isEnabled()) && !signer.nativeObserved;
+  const active = () => (!params.isEnabled || params.isEnabled()) && !signer.nativeObserved && !params.signal?.aborted;
   const mustExist = params.requireExistingKey ?? Boolean(params.ticket);
   if (
     !active() ||
@@ -249,7 +250,7 @@ export async function discoverBrowserDeviceBinding(
   }
 
   try {
-    const res = await postDeviceBinding(fapiClient, DEVICE_BINDING_DISCOVER_PATH, body, active);
+    const res = await postDeviceBinding(fapiClient, DEVICE_BINDING_DISCOVER_PATH, body, active, params.signal);
     if (!active()) {
       return DISCOVERY_FAIL;
     }
@@ -649,7 +650,7 @@ export function createBrowserDeviceEnrollmentController(
     return ok;
   }
 
-  async function start(initialHref?: string | null, allowNullClient = false): Promise<boolean> {
+  async function start(initialHref?: string | null, allowNullClient = false, signal?: AbortSignal): Promise<boolean> {
     if (started || !isActive()) {
       return false;
     }
@@ -720,6 +721,7 @@ export function createBrowserDeviceEnrollmentController(
         const startClientId = getClient()?.id;
         if (
           navigate &&
+          !signal?.aborted &&
           SAFE_TOKEN_RE.test(ticket) &&
           isActive() &&
           isTopLevel() &&
@@ -728,8 +730,15 @@ export function createBrowserDeviceEnrollmentController(
           startClientId &&
           hasBoundClient(startClientId)
         ) {
-          const res = await discover({ ticket });
-          if (res.ok && res.result.action === 'return' && isActive() && isTopLevel() && hasBoundClient(startClientId)) {
+          const res = await discover({ ticket, signal });
+          if (
+            res.ok &&
+            res.result.action === 'return' &&
+            !signal?.aborted &&
+            isActive() &&
+            isTopLevel() &&
+            hasBoundClient(startClientId)
+          ) {
             const u = parseSiteUrl(res.result.redirectUrl, fapiUrl, curUrl);
             const p =
               u &&
