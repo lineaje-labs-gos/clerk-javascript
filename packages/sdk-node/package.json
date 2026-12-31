@@ -74,5 +74,11 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "overrides": {
+    "js-cookie": ">=3.0.8"
+  },
+  "resolutions": {
+    "js-cookie": ">=3.0.8"
   }
 }
